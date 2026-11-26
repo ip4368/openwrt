@@ -19,6 +19,12 @@ SDK_VOLUME_PREFIX="travelwizard-sdk-mediatek-filogic-$REL"
 IB_VOLUME_PREFIX="travelwizard-imagebuilder-mediatek-filogic-$REL"
 CACHE_SCHEMA=1
 
+# The ImageBuilder containers run as root on purpose: apk-tools 3 (OpenWrt
+# 25.x) refuses to create its database as a normal user ("Use --usermode to
+# allow creating database as non-root"), which aborts `make manifest` in the
+# middle of package_install and leaves a half-built rootfs. The image runs as
+# uid 1000 (buildbot) by default. The SDK containers stay unprivileged.
+
 # NOTE: wpad-basic-mbedtls is already the stock default; no -wpad-mini needed.
 # NOTE: the `luci` metapackage is required, not just luci-base — it pulls in
 # uhttpd (web server) and the default theme. Without it nothing listens on :80.
@@ -220,7 +226,7 @@ prepare_cache() {
 	printf '%s\n' "Preparing the locked ImageBuilder APK cache (network enabled)..."
 	docker volume create "$IB_VOLUME" >/dev/null
 
-	docker run --rm --platform linux/amd64 \
+	docker run --rm --user 0:0 --platform linux/amd64 \
 		-v "$IB_VOLUME:/builder" \
 		-v "$OUT/ipk:/in:ro" \
 		-v "$CACHE_OUT:/out" \
@@ -263,7 +269,7 @@ prepare_cache() {
 		' sh "$CACHE_KEY" "$PROFILE" "$PACKAGES" "$TW_APK" "$LUCI_APK"
 
 	printf '%s\n' "Proving the prepared cache resolves with networking disabled..."
-	docker run --rm --network none --platform linux/amd64 \
+	docker run --rm --user 0:0 --network none --platform linux/amd64 \
 		-v "$IB_VOLUME:/builder" \
 		-v "$HERE/repositories.offline:/builder/repositories:ro" \
 		-v "$CACHE_OUT:/out" \
@@ -292,7 +298,7 @@ prepare_cache() {
 cache_is_ready() {
 	[ -s "$CACHE_OUT/remote-packages.sha256" ] || return 1
 	docker volume inspect "$IB_VOLUME" >/dev/null 2>&1 || return 1
-	actual=$(docker run --rm --network none --platform linux/amd64 \
+	actual=$(docker run --rm --user 0:0 --network none --platform linux/amd64 \
 		-v "$IB_VOLUME:/builder" -w /builder "$IB" \
 		sh -c 'cat .travelwizard-cache/key 2>/dev/null' || true)
 	[ "$actual" = "$CACHE_KEY" ]
@@ -304,7 +310,7 @@ build_image() {
 	find "$OUT/image" -maxdepth 1 -type f -delete
 
 	printf '%s\n' "Assembling and finalizing the image (network disabled)..."
-	docker run --rm --network none --platform linux/amd64 \
+	docker run --rm --user 0:0 --network none --platform linux/amd64 \
 		-v "$IB_VOLUME:/builder" \
 		-v "$OUT/ipk:/in:ro" \
 		-v "$OUT/image:/out" \
