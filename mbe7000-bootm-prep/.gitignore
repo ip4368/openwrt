@@ -1,0 +1,15 @@
+# Large reproducible OpenWrt build artifacts — hashes recorded in the
+# *.manifest / sha256sums / BUILD-NOTES.md, rebuild with linksys_mbe7000_bootm.
+built/*.bin
+built/*.itb
+built-fixed/*.bin
+built-fixed/*.itb
+
+# Proprietary vendor bootloader dumps: kept locally, never redistributed.
+# The finding (sha256 + command-set analysis) is in dumps/README.md and
+# HARDWARE-TEST-LEARNINGS-2026-12-23.md.
+dumps/*.bin
+
+# Python bytecode
+__pycache__/
+*.pyc

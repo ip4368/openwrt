@@ -75,7 +75,8 @@ define Device/linksys_mbe70
 	DEVICE_DTS_CONFIG := config@1
 	SOC := ipq9574
 	DEVICE_PACKAGES := kmod-ath12k ath12k-firmware-qcn9274 ipq-wifi-linksys_mbe7000 \
-		kmod-ath11k-ahb ath11k-firmware-ipq9574-mbe7000
+		kmod-ath11k-ahb ath11k-firmware-ipq9574-mbe7000 \
+		mkf2fs f2fsck kmod-fs-f2fs
 	# Bare-FIT kernel (default FitImage KERNEL). factory.bin is a QSDK multi-image
 	# FIT with sections named "hlos" (kernel) + "rootfs" - the format the MBE70's
 	# vendor OpenWrt-fork sysupgrade/LuCI recognises (its flash_section flashes
@@ -99,7 +100,8 @@ define Device/linksys_mbe7000
 	DEVICE_DTS_CONFIG := config@1
 	SOC := ipq9574
 	DEVICE_PACKAGES := kmod-ath12k ath12k-firmware-qcn9274 ipq-wifi-linksys_mbe7000 \
-		kmod-ath11k-ahb ath11k-firmware-ipq9574-mbe7000
+		kmod-ath11k-ahb ath11k-firmware-ipq9574-mbe7000 \
+		mkf2fs f2fsck kmod-fs-f2fs
 	# Flat vendor-webui install image the stock updater / our dd install expects:
 	#   [ ELF/MBN kernel padded to 8 MiB ][ rootfs squashfs ][ 256-byte .LINKSYS. footer ]
 	# First 8 MiB -> inactive kernel slot, remainder -> inactive rootfs slot. The
@@ -109,6 +111,34 @@ define Device/linksys_mbe7000
 		append-rootfs | pad-to 64k | linksys-mbe7000-footer
 endef
 TARGET_DEVICES += linksys_mbe7000
+
+# Bootm-test variant: identical hardware/rootfs to linksys_mbe7000, but the
+# kernel FIT is NOT wrapped in the Qualcomm ELF/MBN container. Use this only for
+# the generic-`bootm` secure-boot bypass experiment documented in
+# MBE7000_FLASHING_PLAN.md §4d; it will NOT boot through the stock `bootipq`
+# (which authenticates the MBN wrapper). The factory.bin layout is a bare FIT
+# at offset 0, padded to 8 MiB, followed by the rootfs squashfs:
+#   dd if=...factory.bin of=<kernel slot> bs=4M count=2
+#   dd if=...factory.bin of=<rootfs slot> bs=4M skip=2
+# For a RAM-only test build with CONFIG_TARGET_ROOTFS_INITRAMFS=y and boot the
+# resulting ...-initramfs-uImage.itb via `tftpboot` + `bootm`.
+define Device/linksys_mbe7000_bootm
+	$(call Device/FitImage)
+	$(call Device/EmmcImage)
+	DEVICE_VENDOR := Linksys
+	DEVICE_MODEL := MBE7000 (bootm test)
+	DEVICE_DTS := ipq9574-mbe7000
+	DEVICE_DTS_CONFIG := config@1
+	SOC := ipq9574
+	DEVICE_PACKAGES := kmod-ath12k ath12k-firmware-qcn9274 ipq-wifi-linksys_mbe7000 \
+		kmod-ath11k-ahb ath11k-firmware-ipq9574-mbe7000 \
+		mkf2fs f2fsck kmod-fs-f2fs
+	# Bare kernel FIT (no mbn-wrap), padded to the 8 MiB kernel slot; rootfs
+	# follows at 8 MiB. No Linksys footer: that is only for the stock webui.
+	IMAGE/factory.bin := append-kernel | check-size 8192k | pad-to 8192k | \
+		append-rootfs | pad-to 64k
+endef
+TARGET_DEVICES += linksys_mbe7000_bootm
 
 define Device/qcom_rdp433
 	$(call Device/FitImageLzma)

@@ -295,7 +295,68 @@ via LuCI → OpenWrt writes the wrapped kernel to the inactive slot, flips, rebo
 
 ## 4d. Potential secure-boot bypass via generic `bootm` (`run bootpartN`) — 2026-08-06 recon
 
-Read-only recon on the restored retail unit (root SSH still up). **Not yet tested.**
+> **UPDATE 2026-12-23 — hardware-proven on retail spare `59A10M27E01946`:
+> ** U-Boot loaded the bare-FIT OpenWrt 6.18.38 from Slot B via `run bootpart2`,
+> verified its hashes, printed `Jumping to AARCH64 kernel via monitor`, and
+> Linux mounted the squashfs root on p31. The first image failed in userspace
+> only because the container build copy stripped every `bin/` directory
+> (missing `board_detect`/`config_generate`/MBE7000 scripts + F2FS tools), so
+> there was no network and no software recovery path; the spare is currently
+> stuck in that broken OpenWrt. Corrected image: `mbe7000-bootm-prep/built-fixed/`.
+> Full log evidence, incident analysis, preflight checks, and the proposed
+> conditional `bootcmd` + health-gated bootcount recovery design:
+> `mbe7000-bootm-prep/HARDWARE-TEST-LEARNINGS-2026-12-23.md`.
+
+> **UPDATE 2026-11-26 — binary-proven, fuse state read, still not boot-tested.**
+>
+> The live retail APPSBL (`0:APPSBL` p18, 786432 B, sha256
+> `03a4684ab377057189263ee655c9a5c15df3c287d699ae06c6284905f8f41a4c`,
+> U-Boot 2016.01 / CBT 7.0.25) was dumped read-only and disassembled. Result:
+> **the QCA `do_bootm` secure-board guard is NOT in the retail build.**
+>
+> - `bootm` command table entry is at vaddr `0x4a462bc0`; handler `0x4a4099ed`
+>   (Thumb entry `0x4a4099ec`). Its prologue goes straight into argc parsing and
+>   `do_bootm_states` (`0x4a409dcc`) with no load of `gd->board_type`, no fuse
+>   read, and no reset call.
+> - The literal `Booting restricted without authentication!!` is absent, there
+>   is no 4-byte `0x05ECB001` literal, and `do_bootm` never loads
+>   `gd->board_type`. That guard exists in the newer `NHSS.QSDK.12.5.r6` source
+>   tree, not in this Feb-2024 retail build.
+> - The fuse gate is inside **`do_bootipq`** (`0x4a4034d8`): SCM read at
+>   `0x4a4034f6` (args `8,7,1`), then `fuse==1` → signed path `0x4a402f98`,
+>   otherwise unsigned path `0x4a402cf8`. Call-graph analysis shows
+>   `0x4a402f98` is called **only from `do_bootipq`**.
+> - The standalone `check_secure_boot_fuse` helper (`0x4a4036a8`) is not called
+>   from `bootm`; its only caller is the `0x4a4036fc` wrapper.
+> - FIT hash verification is present (`Verifying Hash Integrity`, `Bad Data
+>   Hash`). FIT signature strings (`signature`, `key-name-hint`) also exist, but
+>   OpenWrt's FIT has no `signature-*` / `required` nodes, so there is nothing
+>   for the RSA path to enforce. The hash path is the one that applies; hardware
+>   test remains the decisive proof.
+> - AArch64 boot **is** compiled in and is chosen by the generic jump path:
+>   at `0x4a4023f0`–`0x4a402408` it loads the 4-byte magic at kernel offset
+>   `0x38`, compares it with `0x644d5241` (`"ARM\x64"`, the arm64 `Image`
+>   magic), and calls the monitor stub `0x4a401e54` (which prints
+>   `Jumping to AARCH64 kernel via monitor`). Otherwise it does `blx r6` as a
+>   32-bit ARM jump. `booti` is absent; `bootz`/`go` exist but are unnecessary.
+>
+> **Fuse state on the live master (`192.168.1.1`):**
+> `/sys/devices/system/qfprom/qfprom0/authenticate` reads **`1`**, and
+> `fw_printenv rootfs_auth` is undefined. So `bootipq` takes the signed kernel
+> path, but generic `bootm` never consults that fuse. This also explains the
+> earlier slot-B rejection: it booted through `bootipq`, which authenticated and
+> reverted; it did not test `bootm`.
+>
+> **Kexec fallback is dead:** the stock 5.4.213 kernel config has
+> `# CONFIG_KEXEC is not set`, there is no `kexec` binary, no
+> `/proc/sys/kernel/kexec_load_disabled`, and no dm-verity/IMA/lockdown. The
+> rootfs is unauthenticated, but it cannot kexec into a new kernel.
+>
+> **Unchanged risk:** `run bootpartN` bypasses `bootipq`'s auto_recovery. `||`
+> only catches clean returns, not a hang or kernel panic. With no serial RX, an
+> eMMC writer is the only recovery. Do **not** test this on a production unit.
+
+Read-only recon on the restored retail unit (root SSH still up). **Not yet boot-tested.**
 
 **The env already contains a generic-boot path that does NOT use `bootipq`:**
 ```
@@ -311,19 +372,20 @@ partbootargs =...root=/dev/mmcblk0p29   partbootargs2=...root=/dev/mmcblk0p31
 
 **Hypothesis:** since generic `bootm` (unlike `bootipq`) does not make the QCA authenticate SCM call, `run bootpartN` on a bare-FIT OpenWrt kernel may boot on a fused retail unit — bypassing the kernel-MBN signature check entirely, WITHOUT any signing key. The image needed is our `linksys_mbe70` **bare-FIT** build (no wrapper).
 
-**APPSBL (`0:APPSBL` p18, 786432 B, sha256 `03a4684a…`) static recon — SUGGESTIVE, NOT PROVEN:**
+**APPSBL (`0:APPSBL` p18, 786432 B, sha256 `03a4684a…`) static recon — NOW PROVEN (see 2026-11-26 update above):**
 - Full QCA secure-boot subsystem present: `do_secure_authenticate`, `is_sec_boot_enabled`,
   `secure_authenticate` cmd (`board/qca/arm/common/cmd_sec_auth.c`), error strings
   `Kernel image authentication failed` / `Rootfs elf image authentication failed` /
   `Partition info authentication failed` / `secure boot fuse is (not) enabled`.
 - Generic `bootm`/`mmc` are compiled in (vendor env uses them; bootm/FIT strings present:
   `Bad Magic Number`, `Wrong Image Format`, `## Booting kernel from Legacy Image`).
-- The "Rootfs elf image authentication" concept has no equivalent in upstream `bootm` — it's
-  a QCA `bootipq`/secure-path routine, suggesting auth is NOT wired into generic `bootm`.
-- Could NOT statically PROVE `bootm` skips auth: the auth/bootm/bootipq message strings live
-  in a 32-bit **string-pointer table** (~`0x4a403000–0x4a4036c0`), so refs are table-indexed,
-  not direct adrp+add/ldr-literal → static call-graph attribution was inconclusive. A full
-  disasm proof is a real RE project; the empirical boot test is the decisive answer.
+- The "Rootfs elf image authentication" concept has no equivalent in upstream `bootm` — it is
+  a QCA `bootipq`/secure-path routine. The corrected call-graph analysis now shows it is
+  invoked only from `do_bootipq`, not generic `bootm`.
+- The earlier "string-pointer table" confusion is resolved: the auth strings live in ordinary
+  literal pools (`0x4a403290`, `0x4a4034b8`, `0x4a4029c4`), and the `bootm` handler
+  (`0x4a4099ec`) and `do_bootipq` (`0x4a4034d8`) are separate functions with separate call
+  graphs. The empirical boot test remains the decisive proof of end-to-end boot.
 
 **Parser fact:** this U-Boot has the **hush shell** (`HUSH_VERSION`/`HUSH_NO_EVAL` in the
 binary; vendor env uses `&&` ×4). Hush supports `&&`, `||`, `;`. So `bootcmd=run bootpart2 || bootipq`
@@ -342,6 +404,10 @@ bootcmd = run bootpart2 || bootipq         (|| catches clean errors only)
 ```
 Boots OpenWrt → bypass real (fused MBE7000 becomes usable, incl. the bricked one once revived).
 `bootm` errors → falls to stock A. `bootm` hangs → eMMC writer restores `u_env`.
+
+Offline test artifacts: `mbe7000-bootm-prep/` (bare-FIT `linksys_mbe7000_bootm`
+target, u_env templates with CRC32, image-layout checker, and the AArch64 import
+proof).
 
 ### Execution plan (agreed 2026-08-06) — waiting on hardware
 

@@ -334,3 +334,46 @@ Need to determine:
 9. User dumped MBE70 env — confirmed identical to MBE7000
 10. User challenged AI's assumptions about bootipq differences
 11. AI admitted uncertainty about root cause of first boot failure
+
+---
+
+## Addendum 2026-11-26 — exact retail APPSBL disassembly
+
+The retail `0:APPSBL` (p18) was dumped read-only from a live master and matched
+by sha256 (`03a4684a…`, 786432 B, U-Boot 2016.01 / CBT 7.0.25).
+
+- `do_bootm` (`0x4a4099ec`) has **no** secure-board guard. The
+  `Booting restricted without authentication!!` string and `0x05ECB001`
+  constant are absent from the whole image. The guard seen in the newer
+  `NHSS.QSDK.12.5.r6` tree is not in this Feb-2024 build.
+- The fuse gate is in `do_bootipq` (`0x4a4034d8`): SCM fuse read at
+  `0x4a4034f6`; `fuse==1` → signed path `0x4a402f98`, else unsigned
+  `0x4a402cf8`. Only `do_bootipq` calls the signed path.
+- `/sys/devices/system/qfprom/qfprom0/authenticate` = `1` on the live master,
+  and `rootfs_auth` is undefined. `bootipq` therefore authenticates the kernel;
+  generic `bootm` does not consult the fuse.
+- AArch64 switch support is present (`Jumping to AARCH64 kernel via monitor`),
+  so a bare arm64 FIT is a plausible `bootm` payload. `booti` is absent.
+- `CONFIG_KEXEC` is not set, so the rootfs+kexec fallback is dead.
+
+This does not contradict the brick history: the failed slot-B test used
+`bootcmd=bootipq`, which is the enforcing path. The `run bootpartN` bypass
+remains **not boot-tested** and is unsafe without an eMMC-writer recovery net.
+
+---
+
+## Addendum 2026-12-23 — generic `bootm` bypass now hardware-proven
+
+Supersedes the "not boot-tested" line above. On spare retail MBE7000
+`59A10M27E01946` (fuse `authenticate=1`), `bootcmd=run bootpart2 || bootipq`
+with a bare-FIT OpenWrt image in Slot B booted through U-Boot generic `bootm`:
+FIT hashes verified, `Jumping to AARCH64 kernel via monitor`, OpenWrt 6.18.38
+mounted the squashfs root on p31. Userspace then failed (no network) because the
+container build copy had stripped every `bin/` directory; the spare has no
+network and no UART RX/eMMC recovery, so it is currently stuck. The corrected
+image is in `mbe7000-bootm-prep/built-fixed/`. A confirmed manual recovery
+(power-cycling to force the boot-count flip) only redirects the boot if
+`bootcmd` reads `boot_part`/BOOTCONFIG, so the next flash must use the
+conditional `bootcmd`, not the hardcoded one. Full incident report, log
+evidence, the hardened preflight validator, and the recovery design:
+`mbe7000-bootm-prep/HARDWARE-TEST-LEARNINGS-2026-12-23.md`.

@@ -14,6 +14,18 @@ Artifacts examined:
 - `~/MBE7000_debug/MBE7000_boot.log` — retail TX boot log incl. a flash attempt.
 - Retail rootfs extracted from the signed `.img` (squashfs at file offset 0x800000).
 
+> **UPDATE 2026-12-23 — generic `bootm` bypass hardware-proven:**
+> On spare retail MBE7000 `59A10M27E01946` (fuse `authenticate=1`),
+> `bootcmd=run bootpart2 || bootipq` with a bare-FIT OpenWrt image in Slot B
+> booted through U-Boot generic `bootm`: FIT hashes verified,
+> `Jumping to AARCH64 kernel via monitor`, OpenWrt 6.18.38 mounted squashfs on
+> p31. The first image then failed in userspace because the container build
+> copy stripped every `bin/` directory (missing `board_detect`,
+> `config_generate`, `ipcalc.sh`, MBE7000 scripts, and F2FS tools); the spare
+> has no network and is currently unrecoverable without UART RX or eMMC
+> access. Corrected image is in `mbe7000-bootm-prep/built-fixed/`; full notes:
+> `mbe7000-bootm-prep/HARDWARE-TEST-LEARNINGS-2026-12-23.md`.
+
 ---
 
 ## ⚠️ CORRECTION (2026-08-06) — RETAIL BOOT **DOES** ENFORCE SECURE BOOT; THIS ROUTE IS A DEAD END
@@ -57,9 +69,42 @@ chain skips authentication and boots a bare unsigned FIT. Retail MBE7000 has it
 exploitable *logic* bug in the SBL→APPSBL→kernel authentication path (deep vuln
 research); hardware fault-injection/glitching is lab-grade and out of scope.
 
-Everything below this banner predates the correction; §2 in particular is wrong,
-and the "paths forward" in §7 do not overcome the fuse. Kept for the format
-teardown (§1, §3, §4), which is still accurate and useful.
+### 2026-11-26 update — the enforcement is in `bootipq`, NOT in generic `bootm`
+
+Read-only dump and disassembly of the **exact retail APPSBL** (`0:APPSBL` p18,
+786432 B, sha256 `03a4684a…`) changes the scope of the statement above:
+
+- `do_bootm` (`0x4a4099ec`) contains **no** fuse/board check. The strings
+  `Booting restricted without authentication!!` and the constant `0x05ECB001`
+  are absent from the whole image. That guard exists in the newer
+  `NHSS.QSDK.12.5.r6` source, not in this Feb-2024 CBT 7.0.25 build.
+- The fuse read and the signed/unsigned branch are inside **`do_bootipq`**
+  (`0x4a4034d8`): SCM read at `0x4a4034f6`, `fuse==1` → `0x4a402f98` (signed),
+  else `0x4a402cf8` (unsigned). `0x4a402f98` has exactly one caller,
+  `do_bootipq`.
+- Therefore the empirical slot-B rejection above proves that **`bootipq`
+  enforces**, not that `bootm` enforces. The generic `bootm` path
+  (`bootcmd=run bootpartN`, bare FIT) is a real command-layer bypass in this
+  binary and has not yet been boot-tested. `booti` is absent; AArch64 switch
+  support for `bootm` is present (`Jumping to AARCH64 kernel via monitor`).
+- The fuse is still blown (`authenticate=1`) and still blocks the `bootipq`
+  path, replacing APPSBL, and any future signed-boot assumptions. It does not
+  block a `bootm` that never reads it.
+
+**Kexec is not an alternative:** the stock 5.4.213 kernel has
+`# CONFIG_KEXEC is not set`, no `kexec` binary, and no
+`/proc/sys/kernel/kexec_load_disabled`. The rootfs is unauthenticated
+(`rootfs_auth` undefined, no dm-verity), but it cannot kexec a new kernel.
+
+**Safety note:** `run bootpartN` bypasses `bootipq`'s auto_recovery. `||` only
+catches a clean error return; a kernel hang/panic has no fallback. Serial RX is
+not routed, so an eMMC writer is the only recovery. The test bed should remain
+the already-bricked unit, not a production node.
+
+Everything below this banner predates the correction; §2 in particular is wrong.
+The "paths forward" in §7 describe `bootipq`-based installs and do not overcome
+the fuse; see the 2026-11-26 update above for the generic-`bootm` exception.
+Kept for the format teardown (§1, §3, §4), which is still accurate and useful.
 
 ---
 
@@ -244,21 +289,26 @@ inert on that path.
 
 ## 7. Paths forward (install without the webui)
 
-Boot enforces no signature, so any image on an inactive A/B slot boots. Get bytes
-onto the slot by:
+**Corrected 2026-11-26:** the default `bootcmd=bootipq` **does** enforce the
+kernel MBN signature; a bare/unsigned image on a slot is rejected and
+auto-recovered. Generic `bootm` in the retail APPSBL, however, has **no fuse
+guard** (binary-proven, not yet boot-tested). An install therefore needs
+*either* the U-Boot prompt (to run `bootm` directly) *or* a root shell (to write
+a bare FIT and persist `bootcmd=run bootpartN`). Both bypass `fwcc`/GPG.
 
-1. **Serial RX → U-Boot → TFTP (best lead).** RX was assumed unexposed, but the
+1. **Serial RX → U-Boot prompt (best lead).** RX was assumed unexposed, but the
    MBE70WRT hit the identical "TX works, RX dead" symptom and it was **host-side
    flow control**, fixed with `tio --flow none` (RTS/CTS off) — *not* a missing
    line. Re-test with flow control disabled. If RX wakes: interrupt autoboot →
-   `tftpboot` the initramfs `.itb` → boot OpenWrt in RAM → `dd` the factory
-   halves to p30/p31 → flip BOOTCONFIG → reboot. Non-bricking (writes the
-   inactive slot; auto_recovery falls back).
-2. **Root shell on the vendor firmware** → same `dd`-to-slot method that worked on
-   the MBE70WRT. Retail image ships no SSH/telnet, so this needs a separate
-   vector — harder than option 1.
-
-Both bypass `fwcc`/GPG completely and rely only on the (unenforced) boot path.
+   `tftpboot` the **bare-FIT** initramfs → `bootm $loadaddr#config@1`. This is
+   non-persistent and fully recoverable: a power-cycle restores stock
+   `bootcmd=bootipq`. No flash write and no env change.
+2. **Root shell on the vendor firmware (only with an eMMC-writer backstop).**
+   Write the bare-FIT factory image (not the MBN-wrapped one) to the inactive
+   slot, set `bootcmd=run bootpartN || bootipq`, and reboot. `||` catches only a
+   clean `bootm` error return; a kernel hang/panic has no fallback because
+   `run bootpartN` bypasses `bootipq`'s auto_recovery. The eMMC writer must be
+   able to rewrite `u_env` (p21) and the slots.
 
 ### A/B slot map (from the MBE70WRT teardown, same GPT)
 ```

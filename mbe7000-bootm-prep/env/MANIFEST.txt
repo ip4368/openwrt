@@ -1,0 +1,8 @@
+# MBE7000 u_env images — master-derived / mirror templates
+# size 262144 bytes each; CRC32 LE over bytes [4, 0x40000)
+# do not write to another unit without reviewing boot_part/ethaddr
+
+env/u_env_master_stock.bin  OK  size=262144  crc32=3aad528b  entries=35  sha256=e0691b44523530e5fae91a62dc4da5cbf9b1a11aa44ad6de2f1dfa972ad7e17c
+env/u_env_master_bootm_slotA.bin  OK  size=262144  crc32=fc88b272  entries=35  sha256=839ad918cf163c46344727e480e5b86401772d6bd6fda08fca6ce54039f1661f
+env/u_env_template_bootm_slotB.bin  OK  size=262144  crc32=af9b9b9d  entries=35  sha256=ae2df39bb79ffdce5dd9ac2da036b0ae6f76b5007a08d9751617bbfc4db8f41d
+env/u_env_master_cond_slotB.bin  OK  size=262144  crc32=98078856  entries=35  sha256=67dd03852cd31024da0c1d5dfb6c9d98202a1a503dab11570978aa56208804e2
