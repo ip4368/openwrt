@@ -492,14 +492,18 @@ threshold and triggers the BOOTCONFIG flip.** This means:
     `[IPQ9574].[SPF12.1].[CS1]`, 4 months later). `test`/`if` are fundamental
     features extremely unlikely to be dropped between builds, but the retail
     `appsbl-bootm-findings.md` never checked for them specifically.
-  - **Remaining gate — currently UNACHIEVABLE with available hardware
-    (2026-12-23).** The retail binary cannot be read right now: the master is
-    not booting, the spare runs broken OpenWrt with no network, and **no UART RX
-    pin can be found on any unit** — so there is no shell path to its p18 and no
-    way to live-test a `bootcmd` at a U-Boot prompt on *any* unit. The retail
-    `03a4684a…` bytes are not saved on disk either. The gate can only be closed
-    by (a) eMMC access to read a retail p18, or (b) a retail unit that boots far
-    enough to give a shell again.
+  - **Gate CLOSED on the real retail binary (2026-12-24).** The first-bricked
+    MBE7000's eMMC was desoldered and imaged; its p18 `0:APPSBL` is
+    byte-identical to the fused master/spare (sha256 `03a4684a…`, Feb 20 2024).
+    Offline analysis of that exact binary confirms: hush parser present
+    (`HUSH_VERSION`), the `test` command present (`minimal test like /bin/sh`,
+    plus `[`/`itest`), and the complete hush keyword set
+    `if fi then else elif for in do done while until`. So `if test … fi` is
+    supported on the fused retail U-Boot itself — the earlier sibling-build
+    (MBE70) evidence is now corroborated on the real target. The conditional
+    `bootcmd` brick-risk is retired. (Live execution still can't be tested: no
+    UART RX on any unit. But command + keyword presence on the exact binary is
+    the decisive static proof.)
   - Reassurance (hush semantics): even if `test` were absent, an unknown command
     returns nonzero, so `if test …` would take the *else* branch
     (`run bootpart2 || bootipq`) rather than drop to the prompt — degrade, not
